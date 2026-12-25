@@ -66,6 +66,7 @@ const defaultSettings = Object.freeze({
     translate_reasoning: false,
     skip_tags: 'Blocks',
     hide_until_translated: true,
+    always_translate_input: true,
     custom_prompt: '',
 });
 
@@ -380,6 +381,17 @@ function getSettings() {
 
 function shouldTranslate(types) {
     return types.includes(settings.auto_mode);
+}
+
+/** True when a noticeable part of the letters is not Latin, so an English-speaking model should not get the text as is. */
+function isNonLatin(text) {
+    const letters = String(text ?? '').match(/\p{L}/gu) ?? [];
+    return letters.filter((letter) => !/\p{Script=Latin}/u.test(letter)).length > letters.length * 0.2;
+}
+
+/** Text already written in English goes out as it is; the rest is translated even while the translator is off. */
+function shouldTranslateInput(text) {
+    return isNonLatin(text) && (settings.always_translate_input || (settings.enabled && shouldTranslate([AUTO_MODE.INPUTS, AUTO_MODE.BOTH])));
 }
 
 function targetLanguageFor(message) {
@@ -1269,15 +1281,40 @@ async function onCharacterMessageRendered(messageId) {
 }
 
 async function onUserMessageRendered(messageId) {
-    if (!settings.enabled || !shouldTranslate([AUTO_MODE.INPUTS, AUTO_MODE.BOTH])) {
-        return;
-    }
     const message = getContext().chat[messageId];
-    if (!message?.is_user || isTranslationValid(message)) {
+    if (!message?.is_user || isTranslationValid(message) || !shouldTranslateInput(message.mes)) {
         return;
     }
     // USER_MESSAGE_RENDERED is awaited by SillyTavern: the translation MUST land before generation starts.
     await translateMessage(messageId);
+}
+
+/**
+ * Last check before every request (`generate_interceptor` in the manifest): a user message that is still not in English,
+ * because it is old or its translation failed, is translated now. If that fails too, nothing is sent.
+ */
+async function guardPrompt(promptChat, _contextSize, abort) {
+    if (!settings.always_translate_input) {
+        return;
+    }
+    const { chat } = getContext();
+    for (const item of promptChat.filter((m) => m.is_user && isNonLatin(m.mes))) {
+        const messageId = chat.findIndex((m) => m.is_user && m.send_date === item.send_date);
+        const message = chat[messageId];
+        if (!message) {
+            continue;
+        }
+        while (inFlight.has(messageId)) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        const before = message.mes;
+        if (isNonLatin(before) && !(await translateMessage(messageId, { force: true }))) {
+            toastr.warning(translate('Your message could not be translated, so nothing was sent to the AI. Press Send to try again.'), 'AI Translate');
+            abort(true);
+            return;
+        }
+        item.mes = item.mes.includes(before) && before !== message.mes ? item.mes.replace(before, () => message.mes) : message.mes;
+    }
 }
 
 function onMessageSwiped(messageId) {
@@ -1338,7 +1375,7 @@ function onUserMessageEdited(messageId, message, cached) {
     }
     delete message.extra.ai_translate;
     delete message.extra.display_text;
-    if (settings.enabled && shouldTranslate([AUTO_MODE.INPUTS, AUTO_MODE.BOTH])) {
+    if (shouldTranslateInput(message.mes)) {
         translateMessage(messageId, { force: true }).catch(handleError);
     } else {
         renderTranslation(messageId);
@@ -1637,8 +1674,17 @@ function updateVisibility() {
     $('#ai_translate_custom_settings').toggle(settings.backend === BACKEND.CUSTOM);
     $('#ai_translate_source_settings').toggle(settings.backend === BACKEND.SOURCE);
     $('#ai_translate_wand_buttons').toggle(settings.enabled);
+    $('#ai_translate_wand_toggle > div').toggleClass('fa-toggle-on', settings.enabled).toggleClass('fa-toggle-off', !settings.enabled);
+    $('#ai_translate_wand_toggle > span').text(translate(settings.enabled ? 'Translator: on' : 'Translator: off'));
     document.body.toggleAttribute('data-ai-translate-enabled', settings.enabled);
     updateKeyButton();
+}
+
+function setEnabled(enabled) {
+    settings.enabled = enabled;
+    $('#ai_translate_enabled').prop('checked', enabled);
+    saveSettingsDebounced();
+    updateVisibility();
 }
 
 function bindRange(sliderSelector, numberSelector, onValue) {
@@ -1678,6 +1724,7 @@ function loadSettingsToUi() {
     $('#ai_translate_reasoning').prop('checked', settings.translate_reasoning);
     $('#ai_translate_skip_tags').val(settings.skip_tags);
     $('#ai_translate_hide').prop('checked', settings.hide_until_translated);
+    $('#ai_translate_always_input').prop('checked', settings.always_translate_input);
     $('#ai_translate_prompt').val(settings.custom_prompt);
     $('#ai_translate_prompt').attr('placeholder', translate("Leave empty to use the default prompt. Placeholders: {{lang}}, {{speaker}}, {{user}}, {{char}}"));
     updateVisibility();
@@ -1685,9 +1732,12 @@ function loadSettingsToUi() {
 
 function wireSettingsUi() {
     $('#ai_translate_enabled').on('input', function () {
-        settings.enabled = this.checked;
+        setEnabled(this.checked);
+    });
+    $('#ai_translate_wand_toggle').on('click', () => setEnabled(!settings.enabled));
+    $('#ai_translate_always_input').on('input', function () {
+        settings.always_translate_input = this.checked;
         saveSettingsDebounced();
-        updateVisibility();
     });
     $('#ai_translate_backend').on('change', function () {
         settings.backend = this.value;
@@ -1838,9 +1888,11 @@ export async function init() {
         $('#extensions_settings2').append(settingsHtml);
     }
     $('#translate_wand_container').append(buttonsHtml);
+    $('#extensionsMenu').prepend($('#ai_translate_wand_toggle'));
 
     loadSettingsToUi();
     wireSettingsUi();
+    globalThis.aiTranslateGuardPrompt = guardPrompt;
 
     observeChatDom();
 

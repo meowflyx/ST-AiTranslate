@@ -4,7 +4,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "Nils (built with Hermes Agent)",
-    "version": "1.3.0",
+    "version": "1.4.0",
     "homePage": "https://github.com/meowflyx/ST-AiTranslate",
     "auto_update": false,
     "minimum_client_version": "1.13.0",
@@ -13,5 +13,6 @@
     },
     "hooks": {
         "activate": "init"
-    }
+    },
+    "generate_interceptor": "aiTranslateGuardPrompt"
 }
