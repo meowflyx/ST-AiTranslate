@@ -76,6 +76,8 @@
 #ai_translate_wand_buttons {
     display: flex;
     flex-direction: column;
+    gap: 0;
+    padding: 0 !important;
 }
 
 #ai_translate_wand_buttons > .list-group-item {
