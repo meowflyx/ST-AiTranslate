@@ -360,7 +360,7 @@ const WAIT_ATTR = 'data-ai-translate-wait';
 let coverStream = false;
 /** Collapsed "below" views (session only), keyed by chat id + message id. */
 const collapsed = new Set();
-/** Messages whose English text was opened with the eye button (session only), same keys. */
+/** Messages whose English text was opened with the language button (session only), same keys. */
 const peeked = new Set();
 let translateChatRunning = false;
 let chatObserver = null;
@@ -910,7 +910,7 @@ function decorateMes(element) {
     const $buttons = $(element).find('.extraMesButtons');
     if ($buttons.length && !$buttons.find('.mes_ai_translate').length) {
         $buttons.append(`<div title="${translate('AI translate (Shift+click to re-translate)')}" class="mes_button mes_ai_translate fa-solid fa-robot"></div>`);
-        $buttons.append(`<div title="${translate('Show or hide what the AI sees')}" class="mes_button mes_ai_translate_peek fa-solid fa-eye"></div>`);
+        $buttons.append(`<div title="${translate('Show or hide what the AI sees')}" class="mes_button mes_ai_translate_peek">${settings.internal_language.slice(0, 2).toUpperCase()}</div>`);
     }
 
     renderBelowView(messageId);

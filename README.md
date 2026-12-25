@@ -8,7 +8,7 @@ writes Russian while the model works in English. What differs from the original:
 - Blocks of other extensions (`<Blocks>` of Megumin Suite by default) are not translated, and their cards are redrawn afterwards.
 - A switch at the top of the magic-wand menu turns the translator on and off. Off means that replies stay in English;
   what you write in Russian still reaches the model in English, and nothing is sent if that translation fails.
-- The eye button in a message's menu shows what the AI sees: the English version of your message or the original reply.
+- The "EN" button in a message's menu shows what the AI sees: the English version of your message or the original reply.
 - Editing your own message opens what you wrote, not the English translation; saving translates it again.
 - The version is part of the script and style addresses in `manifest.json`, so a CDN or browser cache cannot serve an old
   file after an update. Change `version`, `js` and `css` together.

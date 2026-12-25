@@ -1,10 +1,10 @@
 {
     "display_name": "AI Chat Translation",
     "loading_order": 10,
-    "js": "index.js?v=1.5.0",
-    "css": "style.css?v=1.5.0",
+    "js": "index.js?v=1.5.1",
+    "css": "style.css?v=1.5.1",
     "author": "Nils (built with Hermes Agent)",
-    "version": "1.5.0",
+    "version": "1.5.1",
     "homePage": "https://github.com/meowflyx/ST-AiTranslate",
     "auto_update": false,
     "minimum_client_version": "1.13.0",
