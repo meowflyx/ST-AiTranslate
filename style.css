@@ -72,6 +72,13 @@
     font-style: italic;
 }
 
+/* Magic-wand menu: one item per line, like every other extension */
+#ai_translate_wand_buttons {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+}
+
 /* Settings panel */
 .ai_translate_hint {
     display: block;
