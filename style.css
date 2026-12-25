@@ -55,6 +55,23 @@
     font-style: italic;
 }
 
+/* Original text covered until its translation arrives */
+.mes_text[data-ai-translate-wait] {
+    position: relative;
+    height: 2em;
+    overflow: hidden;
+    visibility: hidden;
+}
+
+.mes_text[data-ai-translate-wait]::before {
+    content: attr(data-ai-translate-wait);
+    position: absolute;
+    inset: 0;
+    visibility: visible;
+    opacity: 0.6;
+    font-style: italic;
+}
+
 /* Settings panel */
 .ai_translate_hint {
     display: block;

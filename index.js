@@ -22,6 +22,7 @@ import {
     reloadCurrentChat,
     saveChatDebounced,
     saveSettingsDebounced,
+    scrollChatToBottom,
     substituteParams,
     updateMessageBlock,
 } from '../../../../script.js';
@@ -36,9 +37,10 @@ import { SlashCommandParser } from '../../../slash-commands/SlashCommandParser.j
 import { chat_completion_sources, getChatCompletionModel } from '../../../openai.js';
 
 const MODULE = 'ai_translate';
-const EXT_PATH = 'third-party/ai-translate';
+/** Path inside `scripts/extensions/`, taken from this file's own URL so the folder may have any name. */
+const EXT_PATH = decodeURIComponent(new URL('.', import.meta.url).pathname).replace(/^.*\/scripts\/extensions\//, '').replace(/\/$/, '');
 const LOG_PREFIX = '[AI Translate]';
-const CONTEXT_MAX_CHARS = 600;
+const CONTEXT_MAX_CHARS = 1500;
 
 const AUTO_MODE = Object.freeze({ NONE: 'none', RESPONSES: 'responses', INPUTS: 'inputs', BOTH: 'both' });
 const BACKEND = Object.freeze({ ST: 'st', CUSTOM: 'custom', SOURCE: 'source' });
@@ -46,36 +48,44 @@ const DISPLAY_MODE = Object.freeze({ BELOW: 'below', REPLACE: 'replace' });
 
 const defaultSettings = Object.freeze({
     enabled: true,
-    backend: BACKEND.ST,
+    backend: BACKEND.SOURCE,
     custom_url: '',
     custom_model: '',
     source_profile_id: '',
-    source: '',
-    source_model: '',
+    source: 'nanogpt',
+    source_model: 'deepseek/deepseek-v4.1-flash-1214',
     source_url: '',
-    target_language: 'German',
+    target_language: 'Russian',
     internal_language: 'English',
-    auto_mode: AUTO_MODE.RESPONSES,
-    display_mode: DISPLAY_MODE.BELOW,
-    show_outgoing: true,
-    context_messages: 4,
-    temperature: 0.3,
-    max_tokens: 1024,
-    translate_reasoning: true,
+    auto_mode: AUTO_MODE.BOTH,
+    display_mode: DISPLAY_MODE.REPLACE,
+    show_outgoing: false,
+    context_messages: 2,
+    temperature: 0.5,
+    max_tokens: 8192,
+    translate_reasoning: false,
+    skip_tags: 'Blocks',
+    hide_until_translated: true,
     custom_prompt: '',
 });
 
 /** Placeholders: {{lang}} (target language), {{speaker}} ("user" or "character"); {{user}}/{{char}} are resolved by SillyTavern. */
-const DEFAULT_PROMPT = `You are an expert literary translator working on a roleplay chat between {{user}} (the user) and {{char}} (the character).
-Translate the text enclosed in [TEXT] ... [/TEXT] into {{lang}}.
+const DEFAULT_PROMPT = `You are a literary translator of roleplay fiction. Translate the text between [TEXT] and [/TEXT] into {{lang}}.
 
-Rules:
-- Output ONLY the translation. No preamble, no explanation, no quotation marks around the whole text, no "Translation:" label, no repeated tags.
-- Faithfully preserve meaning, tone, register, emotion and style. Match the voice of {{speaker}}.
-- Preserve formatting exactly: *actions in asterisks*, "quoted speech", markdown, code blocks, HTML tags, line breaks, emoji and numbers.
-- Keep proper names, places and invented or fantasy terms untranslated unless the text itself already uses a translated form.
-- The chat excerpt in [CONTEXT] ... [/CONTEXT] is for reference only. Use it to resolve pronouns, forms of address (e.g. du/Sie), ambiguity and terminology. Never translate, repeat or comment on it.
-- If the text is already entirely in {{lang}}, return it unchanged.`;
+## Always
+1. Write as if the text had been composed in {{lang}} from the start. Rebuild sentences, change word order, join choppy phrases where it sounds more natural. No calques.
+2. Carry over jokes, insults, swearing and explicit scenes at full strength. Add nothing, drop nothing, soften nothing, explain nothing.
+3. Words that are foreign in the original stay exactly as they are: same language, same letters, same place in the sentence. Do not translate, transliterate or explain them. This covers anything a speaker drops in from another language: "Non", "Mon Dieu", "mi amor", "baka". Words English adopted long ago (café, fiancé, résumé) are ordinary words, so translate them.
+4. Keep every tag with its attributes, *asterisks*, line breaks and paragraphs in place. Translate the text between tags, including labels and lines inside HTML cards such as phone screens, letters and signs.
+5. [CONTEXT] holds the previous messages. Take names, gender, tone and forms of address from it. Never translate, repeat or answer it.
+
+## When translating into Russian
+Speech goes in «ёлочки». Narration is in the past tense. Drop needless "его", "её", "свой". Each character speaks like a living person of their age and temper. "Ты" or "вы" is chosen by the relationship and does not change mid-scene. Names are written in Russian letters and declined: Claire = Клэр, Alice = Элис, Andrey = Андрей. {{user}} is a man.
+
+## When translating into English
+The text is the player's own message. Keep its person, tense and register. The other characters react to every word literally, so say exactly what the player said: an idiom without a close English twin becomes plain speech, never a new image, object or insult. Speech goes in "double quotes". Fragments that are not Russian stay as they are. Text that is already English comes back unchanged.
+
+Answer with the translation only: no labels, no quotation marks around the whole text, no [TEXT] tags.`;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Configured SillyTavern endpoints (chat completion sources)
@@ -184,8 +194,6 @@ const PASSTHROUGH_FIELDS = [
     'siliconflow_endpoint',
     'workers_ai_account_id',
     'custom_include_headers',
-    'include_reasoning',
-    'reasoning_effort',
     'allow_fallbacks',
     'use_fallback',
 ];
@@ -346,6 +354,9 @@ let settings = null;
 let queue = Promise.resolve();
 /** Message ids with a translation currently in flight. */
 const inFlight = new Set();
+const WAIT_ATTR = 'data-ai-translate-wait';
+/** True while a visible reply is being generated and its original text should stay covered. */
+let coverStream = false;
 /** Collapsed "below" views (session only), keyed by chat id + message id. */
 const collapsed = new Set();
 let translateChatRunning = false;
@@ -403,8 +414,31 @@ function hashText(str) {
     return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 }
 
-/** Previous chat lines, sent along so the model can resolve pronouns, forms of address and terminology. */
-function buildContext(messageId) {
+/** Matches whole blocks (`<Blocks>…</Blocks>`, also unclosed) that other extensions own and that must not be translated. */
+function skippedBlocksRegex() {
+    const tags = String(settings.skip_tags ?? '').split(/[\s,;]+/).map((t) => t.replace(/[^\w:-]/g, '')).filter(Boolean);
+    return tags.length ? new RegExp(`\\s*<(${tags.join('|')})(?:\\s[^>]*)?>[\\s\\S]*?(?:<\\/\\1>|$)`, 'gi') : null;
+}
+
+/** Splits a message into the prose that gets translated and the blocks that are put back untouched. */
+function splitBlocks(text) {
+    const blocks = [];
+    const re = skippedBlocksRegex();
+    const source = String(text ?? '');
+    const prose = re ? source.replace(re, (block) => {
+        blocks.push(block);
+        return '';
+    }) : source;
+    return { prose, blocks: blocks.join('') };
+}
+
+/** Text shown on screen: the translated prose followed by the untouched blocks of the current message text. */
+function composeDisplayText(message, translation) {
+    return translation + splitBlocks(message.mes).blocks;
+}
+
+/** Previous chat lines in the language of the translation, so tone, names and forms of address stay consistent. */
+function buildContext(messageId, speaker) {
     const count = Number(settings.context_messages) || 0;
     if (count <= 0 || messageId == null) {
         return '';
@@ -418,13 +452,14 @@ function buildContext(messageId) {
         if (!m || m.is_system || typeof m.mes !== 'string' || !m.mes.trim()) {
             continue;
         }
-        let text = substituteParams(m.mes, { name2Override: m.name });
-        text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, '[image]').trim();
+        // Outgoing messages are compared with what the AI saw, incoming ones with what the reader saw.
+        const shown = speaker === 'user' ? m.mes : (m.extra?.display_text ?? m.mes);
+        let text = substituteParams(splitBlocks(shown).prose, { name2Override: m.name });
+        text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, '[image]').replace(/<\/?font[^>]*>/gi, '').trim();
         if (text.length > CONTEXT_MAX_CHARS) {
-            text = `${text.slice(0, CONTEXT_MAX_CHARS)} […]`;
+            text = `[…] ${text.slice(-CONTEXT_MAX_CHARS)}`;
         }
-        const speaker = m.is_user ? name1 : (m.name || name2);
-        lines.push(`${speaker}: ${text}`);
+        lines.push(`${m.is_user ? name1 : (m.name || name2)}: ${text}`);
     }
 
     return lines.length ? `[CONTEXT]\n${lines.join('\n\n')}\n[/CONTEXT]` : '';
@@ -437,8 +472,8 @@ function buildSystemPrompt(language, speaker) {
         .replaceAll('{{speaker}}', speaker === 'user' ? 'the user' : 'the character');
 }
 
-function buildUserPrompt(text, messageId) {
-    const context = buildContext(messageId);
+function buildUserPrompt(text, messageId, speaker) {
+    const context = buildContext(messageId, speaker);
     return `${context ? `${context}\n\n` : ''}[TEXT]\n${text}\n[/TEXT]`;
 }
 
@@ -458,7 +493,7 @@ function cleanTranslation(raw, source) {
         out = out.slice(1, -1).trim();
     }
 
-    const fence = out.match(/^```[a-zA-Z]*\n([\s\S]*?)\n```$/);
+    const fence = out.match(/^```(?:[a-zA-Z]+\n|\n)?([\s\S]*?)\n?```$/);
     if (fence && !source.includes('```')) {
         out = fence[1].trim();
     }
@@ -598,26 +633,26 @@ async function translateText(text, language, { messageId = null, speaker = 'char
     }
 
     const systemPrompt = buildSystemPrompt(language, speaker);
-    const userPrompt = buildUserPrompt(String(text), messageId);
+    const userPrompt = buildUserPrompt(String(text), messageId, speaker);
 
-    let raw;
-    switch (settings.backend) {
-        case BACKEND.CUSTOM:
-            raw = await callCustomEndpoint(systemPrompt, userPrompt);
-            break;
-        case BACKEND.SOURCE:
-            raw = await callConfiguredSource(systemPrompt, userPrompt);
-            break;
-        default:
-            raw = await callSillyTavern(systemPrompt, userPrompt);
-            break;
+    const call = { [BACKEND.CUSTOM]: callCustomEndpoint, [BACKEND.SOURCE]: callConfiguredSource }[settings.backend] ?? callSillyTavern;
+    let result = cleanTranslation(await call(systemPrompt, userPrompt), text);
+    if (tagSignature(result) !== tagSignature(text)) {
+        console.warn(LOG_PREFIX, 'Tags do not match the source, translating once more');
+        const second = cleanTranslation(await call(systemPrompt, userPrompt), text);
+        if (second && (!result || tagSignature(second) === tagSignature(text))) {
+            result = second;
+        }
     }
-
-    const result = cleanTranslation(raw, text);
     if (!result) {
         throw new Error(translate('Model returned an empty translation'));
     }
     return result;
+}
+
+/** Tag names in order, used to notice a translation that lost or invented markup. */
+function tagSignature(text) {
+    return (String(text ?? '').match(/<\/?[a-z][\w-]*/gi) ?? []).join('').toLowerCase();
 }
 
 function enqueue(task) {
@@ -632,10 +667,10 @@ function enqueue(task) {
 
 /** The text a translation was made from: what the user wrote for user messages, otherwise the message text. */
 function getSourceText(message) {
-    if (message.is_user && typeof message.extra?.display_text === 'string') {
-        return message.extra.display_text;
+    if (message.is_user) {
+        return message.extra?.ai_translate?.original ?? message.extra?.display_text ?? message.mes ?? '';
     }
-    return message.mes ?? '';
+    return splitBlocks(message.mes).prose;
 }
 
 function isTranslationValid(message) {
@@ -759,17 +794,56 @@ function showLoading(messageId) {
     $box.find('.ai_translate_text').html('<i class="fa-solid fa-circle-notch fa-spin"></i>');
 }
 
+function isBeingEdited(messageId) {
+    return findMes(messageId).find('#curEditTextarea').length > 0;
+}
+
+/**
+ * Tells other extensions that a message body was rebuilt, so they draw their cards in it again.
+ * MESSAGE_UPDATED would also work, but SillyTavern's own Chat Translation extension answers it by
+ * deleting `display_text`, and the original would flash on screen.
+ */
+function announceRender() {
+    eventSource.emit(event_types.MORE_MESSAGES_LOADED);
+}
+
+/** Covers the message body with a short status while the original is still on screen. */
+function setWaiting(messageId, status) {
+    if (!settings.hide_until_translated || settings.display_mode !== DISPLAY_MODE.REPLACE) {
+        return;
+    }
+    const element = findMes(messageId).find('.mes_text')[0];
+    if (element && element.getAttribute(WAIT_ATTR) !== status) {
+        element.setAttribute(WAIT_ATTR, status);
+    }
+}
+
+function clearWaiting(messageId) {
+    const element = findMes(messageId).find(`.mes_text[${WAIT_ATTR}]`)[0];
+    if (!element) {
+        return;
+    }
+    element.removeAttribute(WAIT_ATTR);
+    if (Number(messageId) === getContext().chat.length - 1) {
+        scrollChatToBottom();
+    }
+}
+
 /** Applies the cached translation to the message display according to the display mode. */
 function renderTranslation(messageId) {
     messageId = Number(messageId);
     const message = getContext().chat[messageId];
-    if (!message) {
+    if (!message || isBeingEdited(messageId)) {
+        // The editor lives inside the message body. Closing it fires MESSAGE_UPDATED, which renders again.
         return;
     }
 
     if (message.is_user) {
         // Outgoing translations use ST's native display_text (original shown, translation sent to the AI);
         // the "below" view optionally makes the sent translation visible.
+        if (message.extra?.ai_translate && isTranslationValid(message)) {
+            message.extra.display_text = getSourceText(message);
+        }
         updateMessageBlock(messageId, message);
         renderBelowView(messageId);
         return;
@@ -780,9 +854,10 @@ function renderTranslation(messageId) {
 
     if (settings.display_mode === DISPLAY_MODE.REPLACE) {
         if (valid) {
-            message.extra.display_text = t.text;
+            message.extra.display_text = composeDisplayText(message, t.text);
             t.ownsDisplay = true;
             updateMessageBlock(messageId, message);
+            announceRender();
         } else if (t?.ownsDisplay) {
             delete message.extra.display_text;
             delete t.ownsDisplay;
@@ -870,18 +945,25 @@ async function translateMessage(messageId, { force = false } = {}) {
         return true;
     }
 
-    const extra = ensureExtra(message);
     const isUser = Boolean(message.is_user);
     const language = targetLanguageFor(message);
     const original = String(getSourceText(message) ?? '');
     const source = isUser ? original : substituteParams(original, { name2Override: message.name });
 
     if (!source.trim()) {
+        clearWaiting(messageId);
         return false;
     }
 
+    const comparable = () => (isUser ? message.mes : getSourceText(message));
+    const before = comparable();
+    let outdated = false;
+
     inFlight.add(messageId);
     showLoading(messageId);
+    if (!isUser) {
+        setWaiting(messageId, translate('Translating…'));
+    }
 
     try {
         const text = await enqueue(() => translateText(source, language, {
@@ -889,10 +971,20 @@ async function translateMessage(messageId, { force = false } = {}) {
             speaker: isUser ? 'user' : 'character',
         }));
 
+        if (getContext().chat[messageId] !== message) {
+            return false;
+        }
+        if (comparable() !== before) {
+            // The text was edited, continued or swiped while the request was running.
+            outdated = true;
+            return false;
+        }
+
+        const extra = ensureExtra(message);
         extra.ai_translate = {
             text,
             lang: language,
-            hash: hashText(getSourceText(message)),
+            hash: hashText(isUser ? original : getSourceText(message)),
             backend: settings.backend,
             model: getModelLabel(),
             ts: Date.now(),
@@ -900,11 +992,13 @@ async function translateMessage(messageId, { force = false } = {}) {
 
         if (isUser) {
             // Keep what the user wrote visible, send the translation to the AI.
+            extra.ai_translate.original = original;
             extra.display_text = original;
             message.mes = text;
         }
 
         renderTranslation(messageId);
+        syncToSwipe(message);
 
         if (!isUser && settings.translate_reasoning && message.extra?.reasoning) {
             await translateReasoning(messageId);
@@ -919,6 +1013,19 @@ async function translateMessage(messageId, { force = false } = {}) {
         return false;
     } finally {
         inFlight.delete(messageId);
+        if (outdated) {
+            translateMessage(messageId, { force: true }).catch(handleError);
+        } else {
+            clearWaiting(messageId);
+        }
+    }
+}
+
+/** Stores the translation with the active swipe, so swiping back does not translate it again. */
+function syncToSwipe(message) {
+    const info = message.swipe_info?.[message.swipe_id];
+    if (info) {
+        info.extra = structuredClone(message.extra);
     }
 }
 
@@ -966,8 +1073,8 @@ async function removeTranslation(messageId, { save = true } = {}) {
 
     const extra = message.extra;
     if (message.is_user) {
-        const original = typeof extra.display_text === 'string' ? extra.display_text : null;
-        if (original !== null && message.mes === t.text) {
+        const original = t.original ?? extra.display_text;
+        if (typeof original === 'string' && message.mes === t.text) {
             message.mes = original;
         }
         delete extra.display_text;
@@ -1123,7 +1230,7 @@ async function applyDisplayModeChange() {
         }
         if (settings.display_mode === DISPLAY_MODE.REPLACE) {
             if (isTranslationValid(m)) {
-                m.extra.display_text = t.text;
+                m.extra.display_text = composeDisplayText(m, t.text);
                 t.ownsDisplay = true;
                 changed = true;
             }
@@ -1195,18 +1302,91 @@ function onMessageSwiped(messageId) {
     translateMessage(messageId).catch(handleError);
 }
 
+/**
+ * Runs after every other listener. SillyTavern's own Chat Translation extension deletes `display_text`
+ * on this event even when it is switched to "None", so a valid translation is always put back.
+ */
 function onMessageUpdated(messageId) {
+    messageId = Number(messageId);
     const message = getContext().chat[messageId];
-    if (!message?.extra?.ai_translate || isTranslationValid(message)) {
+    const cached = message?.extra?.ai_translate;
+    if (!cached) {
         return;
     }
-
-    const autoRetranslate = settings.enabled && !message.is_user && shouldTranslate([AUTO_MODE.RESPONSES, AUTO_MODE.BOTH]);
-    if (autoRetranslate) {
+    if (isTranslationValid(message)) {
+        renderTranslation(messageId);
+        return;
+    }
+    if (message.is_user) {
+        onUserMessageEdited(messageId, message, cached);
+        return;
+    }
+    if (settings.enabled && shouldTranslate([AUTO_MODE.RESPONSES, AUTO_MODE.BOTH])) {
         translateMessage(messageId, { force: true }).catch(handleError);
     } else {
         removeTranslation(messageId).catch(handleError);
     }
+}
+
+/** The editor shows what the user wrote, so an edited message is the new original. */
+function onUserMessageEdited(messageId, message, cached) {
+    if (message.mes === cached.original) {
+        message.mes = cached.text;
+        renderTranslation(messageId);
+        saveChatDebounced();
+        return;
+    }
+    delete message.extra.ai_translate;
+    delete message.extra.display_text;
+    if (settings.enabled && shouldTranslate([AUTO_MODE.INPUTS, AUTO_MODE.BOTH])) {
+        translateMessage(messageId, { force: true }).catch(handleError);
+    } else {
+        renderTranslation(messageId);
+        saveChatDebounced();
+    }
+}
+
+/** Puts the user's own text into the editor instead of the translation that was sent to the AI. */
+async function onEditClick() {
+    const messageId = Number($(this).closest('.mes').attr('mesid'));
+    const message = getContext().chat[messageId];
+    if (!message?.is_user || !message.extra?.ai_translate || !isTranslationValid(message)) {
+        return;
+    }
+    for (let frame = 0; frame < 60; frame++) {
+        const editor = findMes(messageId).find('#curEditTextarea')[0];
+        if (editor) {
+            editor.value = getSourceText(message);
+            editor.style.height = 'auto';
+            editor.style.height = `${editor.scrollHeight}px`;
+            return;
+        }
+        await new Promise(requestAnimationFrame);
+    }
+}
+
+function onGenerationStarted(type, _options, dryRun) {
+    if (dryRun || type === 'quiet') {
+        return;
+    }
+    coverStream = settings.enabled && type !== 'impersonate' && shouldTranslate([AUTO_MODE.RESPONSES, AUTO_MODE.BOTH]);
+}
+
+function onStreamToken() {
+    if (coverStream) {
+        setWaiting(getContext().chat.length - 1, translate('Writing…'));
+    }
+}
+
+/** A stopped or failed generation may end without a translation: never leave the text covered. */
+function onGenerationFinished() {
+    coverStream = false;
+    setTimeout(() => {
+        const last = getContext().chat.length - 1;
+        if (!inFlight.has(last)) {
+            clearWaiting(last);
+        }
+    }, 1000);
 }
 
 function onReasoningEdited(messageId) {
@@ -1496,6 +1676,8 @@ function loadSettingsToUi() {
     $('#ai_translate_temperature_value').val(settings.temperature);
     $('#ai_translate_max_tokens').val(settings.max_tokens);
     $('#ai_translate_reasoning').prop('checked', settings.translate_reasoning);
+    $('#ai_translate_skip_tags').val(settings.skip_tags);
+    $('#ai_translate_hide').prop('checked', settings.hide_until_translated);
     $('#ai_translate_prompt').val(settings.custom_prompt);
     $('#ai_translate_prompt').attr('placeholder', translate("Leave empty to use the default prompt. Placeholders: {{lang}}, {{speaker}}, {{user}}, {{char}}"));
     updateVisibility();
@@ -1602,6 +1784,14 @@ function wireSettingsUi() {
         settings.translate_reasoning = this.checked;
         saveSettingsDebounced();
     });
+    $('#ai_translate_skip_tags').on('input', function () {
+        settings.skip_tags = this.value;
+        saveSettingsDebounced();
+    });
+    $('#ai_translate_hide').on('input', function () {
+        settings.hide_until_translated = this.checked;
+        saveSettingsDebounced();
+    });
     $('#ai_translate_prompt').on('input', function () {
         settings.custom_prompt = this.value;
         saveSettingsDebounced();
@@ -1658,12 +1848,17 @@ export async function init() {
     eventSource.on(event_types.CHARACTER_MESSAGE_RENDERED, onCharacterMessageRendered);
     eventSource.on(event_types.USER_MESSAGE_RENDERED, onUserMessageRendered);
     eventSource.on(event_types.MESSAGE_SWIPED, onMessageSwiped);
-    eventSource.on(event_types.MESSAGE_UPDATED, onMessageUpdated);
+    eventSource.makeLast(event_types.MESSAGE_UPDATED, onMessageUpdated);
+    eventSource.on(event_types.GENERATION_STARTED, onGenerationStarted);
+    eventSource.on(event_types.STREAM_TOKEN_RECEIVED, onStreamToken);
+    eventSource.on(event_types.GENERATION_ENDED, onGenerationFinished);
+    eventSource.on(event_types.GENERATION_STOPPED, onGenerationFinished);
     eventSource.on(event_types.MESSAGE_REASONING_EDITED, onReasoningEdited);
     eventSource.on(event_types.MESSAGE_REASONING_DELETED, onReasoningDeleted);
     eventSource.on(event_types.IMPERSONATE_READY, onImpersonateReady);
 
     $(document).on('click', '.mes_ai_translate', onMesButtonClick);
+    $(document).on('click', '#chat .mes_edit', onEditClick);
     $(document).on('click', '.ai_translate_header', onBelowHeaderClick);
 
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({

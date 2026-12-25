@@ -1,4 +1,18 @@
-# AI Chat Translation for SillyTavern
+# AI Chat Translation for SillyTavern (fork)
+
+Fork of [ShortCut39/ST-AiTranslate](https://github.com/ShortCut39/ST-AiTranslate) 1.2.1, tuned for roleplay where the player reads and
+writes Russian while the model works in English. What differs from the original:
+
+- Works from a folder with any name. The original only loads from `ai-translate`, so installing it by URL fails.
+- The original text stays covered ("Writing…", "Translating…") until the translation is ready.
+- Blocks of other extensions (`<Blocks>` of Megumin Suite by default) are not translated, and their cards are redrawn afterwards.
+- Editing your own message opens what you wrote, not the English translation; saving translates it again.
+- A cancelled edit no longer leaves the original on screen, and a text changed mid-request is translated again.
+- The context is taken from the translated messages, so names and forms of address stay consistent.
+- A translation that lost its markup is requested once more; reasoning settings of the main model are not passed on.
+- Defaults: NanoGPT, `deepseek/deepseek-v4.1-flash-1214`, both directions, Russian and English, a literary prompt.
+
+---
 
 Translates chat messages with a **large language model** instead of a classic machine translator.
 Unlike Google/DeepL, the model sees the preceding chat lines, so it gets pronouns, forms of address
@@ -33,16 +47,15 @@ Unlike Google/DeepL, the model sees the preceding chat lines, so it gets pronoun
 
 ## Installation
 
-**From GitHub** (the repository is private – use a GitHub account with access):
+**From GitHub:**
 
 ```bash
 cd SillyTavern/public/scripts/extensions/third-party
-git clone https://github.com/ShortCut39/ST-AiTranslate.git ai-translate
+git clone https://github.com/meowflyx/ST-AiTranslate.git
 ```
 
 Or in SillyTavern: *Extensions* panel → `Install extension` → paste
-`https://github.com/ShortCut39/ST-AiTranslate.git` (for a private repo embed a token:
-`https://<token>@github.com/ShortCut39/ST-AiTranslate.git`).
+`https://github.com/meowflyx/ST-AiTranslate`.
 
 **Manual:** copy this folder into SillyTavern's extension directory:
 
