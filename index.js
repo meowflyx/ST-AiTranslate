@@ -1674,6 +1674,7 @@ function updateVisibility() {
     $('#ai_translate_custom_settings').toggle(settings.backend === BACKEND.CUSTOM);
     $('#ai_translate_source_settings').toggle(settings.backend === BACKEND.SOURCE);
     $('#ai_translate_wand_buttons').toggle(settings.enabled);
+    $('#ai_translate_wand_toggle').toggleClass('ai_translate_on', settings.enabled);
     $('#ai_translate_wand_toggle > div').toggleClass('fa-toggle-on', settings.enabled).toggleClass('fa-toggle-off', !settings.enabled);
     $('#ai_translate_wand_toggle > span').text(translate(settings.enabled ? 'Translator: on' : 'Translator: off'));
     document.body.toggleAttribute('data-ai-translate-enabled', settings.enabled);
@@ -1734,7 +1735,11 @@ function wireSettingsUi() {
     $('#ai_translate_enabled').on('input', function () {
         setEnabled(this.checked);
     });
-    $('#ai_translate_wand_toggle').on('click', () => setEnabled(!settings.enabled));
+    $('#ai_translate_wand_toggle').on('click', (event) => {
+        // SillyTavern closes the menu on any click that reaches the page; keep it open so the new state is visible.
+        event.stopPropagation();
+        setEnabled(!settings.enabled);
+    });
     $('#ai_translate_always_input').on('input', function () {
         settings.always_translate_input = this.checked;
         saveSettingsDebounced();

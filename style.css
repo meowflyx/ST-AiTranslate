@@ -72,6 +72,15 @@
     font-style: italic;
 }
 
+/* Switch in the magic-wand menu: bright with an accent icon while on, dim like the other items while off */
+#extensionsMenu #ai_translate_wand_toggle.ai_translate_on {
+    opacity: 1;
+}
+
+#ai_translate_wand_toggle.ai_translate_on > div {
+    color: var(--SmartThemeQuoteColor);
+}
+
 /* Magic-wand menu: one item per line, like every other extension */
 #ai_translate_wand_buttons {
     display: flex;
