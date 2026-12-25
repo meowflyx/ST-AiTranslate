@@ -1673,7 +1673,6 @@ async function fetchSourceModels({ silent = false } = {}) {
 function updateVisibility() {
     $('#ai_translate_custom_settings').toggle(settings.backend === BACKEND.CUSTOM);
     $('#ai_translate_source_settings').toggle(settings.backend === BACKEND.SOURCE);
-    $('#ai_translate_wand_buttons').toggle(settings.enabled);
     $('#ai_translate_wand_toggle').toggleClass('ai_translate_on', settings.enabled);
     $('#ai_translate_wand_toggle > div').toggleClass('fa-toggle-on', settings.enabled).toggleClass('fa-toggle-off', !settings.enabled);
     $('#ai_translate_wand_toggle > span').text(translate(settings.enabled ? 'Translator: on' : 'Translator: off'));
