@@ -360,6 +360,8 @@ const WAIT_ATTR = 'data-ai-translate-wait';
 let coverStream = false;
 /** Collapsed "below" views (session only), keyed by chat id + message id. */
 const collapsed = new Set();
+/** Messages whose English text was opened with the eye button (session only), same keys. */
+const peeked = new Set();
 let translateChatRunning = false;
 let chatObserver = null;
 
@@ -758,10 +760,10 @@ function renderBelowView(messageId) {
 
     const message = getContext().chat[messageId];
     const $box = $mes.find('.ai_translate_box');
-    const showable = message && !message.is_system
-        && settings && settings.display_mode === DISPLAY_MODE.BELOW
-        && (!message.is_user || settings.show_outgoing)
-        && isTranslationValid(message);
+    const translated = Boolean(message && !message.is_system && settings && isTranslationValid(message));
+    const peeking = translated && peeked.has(collapseKey(messageId));
+    const showable = peeking || (translated && settings.display_mode === DISPLAY_MODE.BELOW && (!message.is_user || settings.show_outgoing));
+    $mes.toggleClass('ai_translate_done', translated);
 
     if (!showable) {
         $box.remove();
@@ -776,7 +778,13 @@ function renderBelowView(messageId) {
     }
 
     $view.removeClass('ai_translate_loading');
-    $view.toggleClass('ai_translate_collapsed', collapsed.has(collapseKey(messageId)));
+    $view.toggleClass('ai_translate_collapsed', !peeking && collapsed.has(collapseKey(messageId)));
+    if (peeking) {
+        // `mes` is what the AI reads, whoever wrote the message.
+        $view.find('.ai_translate_label').text(translate('What the AI sees'));
+        $view.find('.ai_translate_text').html(messageFormatting(splitBlocks(message.mes).prose, message.name, false, message.is_user, messageId));
+        return;
+    }
     // "→" marks a translation that was sent to the AI (outgoing), "·" one shown for reading (incoming).
     $view.find('.ai_translate_label').text(`AI ${message.is_user ? '→' : '·'} ${t.lang}${t.model ? ` · ${t.model}` : ''}`);
     $view.find('.ai_translate_text').html(messageFormatting(t.text, message.name, false, message.is_user, messageId));
@@ -875,7 +883,7 @@ function renderTranslation(messageId) {
             delete t.ownsDisplay;
             updateMessageBlock(messageId, message);
         }
-        findMes(messageId).find('.ai_translate_box').remove();
+        renderBelowView(messageId);
         return;
     }
 
@@ -902,6 +910,7 @@ function decorateMes(element) {
     const $buttons = $(element).find('.extraMesButtons');
     if ($buttons.length && !$buttons.find('.mes_ai_translate').length) {
         $buttons.append(`<div title="${translate('AI translate (Shift+click to re-translate)')}" class="mes_button mes_ai_translate fa-solid fa-robot"></div>`);
+        $buttons.append(`<div title="${translate('Show or hide what the AI sees')}" class="mes_button mes_ai_translate_peek fa-solid fa-eye"></div>`);
     }
 
     renderBelowView(messageId);
@@ -1100,7 +1109,7 @@ async function removeTranslation(messageId, { save = true } = {}) {
     }
 
     delete extra.ai_translate;
-    findMes(messageId).find('.ai_translate_box').remove();
+    renderBelowView(messageId);
     updateMessageBlock(messageId, message);
 
     if (save) {
@@ -1329,7 +1338,7 @@ function onMessageSwiped(messageId) {
             delete message.extra.display_text;
         }
         delete message.extra.ai_translate;
-        findMes(messageId).find('.ai_translate_box').remove();
+        renderBelowView(messageId);
         updateMessageBlock(Number(messageId), message);
     }
 
@@ -1495,9 +1504,22 @@ async function onMesButtonClick(event) {
     }
 }
 
+/** Opens the English text of a translated message under it, or closes it again. */
+function togglePeek(messageId) {
+    const key = collapseKey(messageId);
+    if (!peeked.delete(key)) {
+        peeked.add(key);
+    }
+    renderBelowView(messageId);
+}
+
 function onBelowHeaderClick() {
     const messageId = Number($(this).closest('.mes').attr('mesid'));
     const key = collapseKey(messageId);
+    if (peeked.has(key)) {
+        togglePeek(messageId);
+        return;
+    }
     if (collapsed.has(key)) {
         collapsed.delete(key);
     } else {
@@ -1914,6 +1936,9 @@ export async function init() {
     eventSource.on(event_types.IMPERSONATE_READY, onImpersonateReady);
 
     $(document).on('click', '.mes_ai_translate', onMesButtonClick);
+    $(document).on('click', '.mes_ai_translate_peek', function () {
+        togglePeek(Number($(this).closest('.mes').attr('mesid')));
+    });
     $(document).on('click', '#chat .mes_edit', onEditClick);
     $(document).on('click', '.ai_translate_header', onBelowHeaderClick);
 

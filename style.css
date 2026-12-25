@@ -72,6 +72,11 @@
     font-style: italic;
 }
 
+/* The eye button only makes sense on a translated message */
+.mes:not(.ai_translate_done) .mes_ai_translate_peek {
+    display: none;
+}
+
 /* Switch in the magic-wand menu: bright with an accent icon while on, dim like the other items while off */
 #extensionsMenu #ai_translate_wand_toggle.ai_translate_on {
     opacity: 1;
