@@ -9,6 +9,8 @@ writes Russian while the model works in English. What differs from the original:
 - A switch at the top of the magic-wand menu turns the translator on and off. Off means that replies stay in English;
   what you write in Russian still reaches the model in English, and nothing is sent if that translation fails.
 - Editing your own message opens what you wrote, not the English translation; saving translates it again.
+- The version is part of the script and style addresses in `manifest.json`, so a CDN or browser cache cannot serve an old
+  file after an update. Change `version`, `js` and `css` together.
 - A cancelled edit no longer leaves the original on screen, and a text changed mid-request is translated again.
 - The context is taken from the translated messages, so names and forms of address stay consistent.
 - A translation that lost its markup is requested once more; reasoning settings of the main model are not passed on.
